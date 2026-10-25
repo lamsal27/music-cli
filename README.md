@@ -1,18 +1,33 @@
 # Music-CLI
 
-Modern minimal terminal music player. Searches YouTube, streams via mpv or any preferred audio player.
+Minimal terminal music player. Search YouTube, stream with mpv, save songs for offline play.
 
-## Dependencies
+## Installation
 
+Install these separately:
 
-For windows:
-`pip install yt-dlp rich` 
+- [mpv](https://mpv.io/installation/)
+- [ffmpeg](https://ffmpeg.org/download.html)
 
-For Linux & MAC:
-`pip install yt-dlp rich --break-system-packages` 
+Then the Python packages.
 
-Install [mpv](https://mpv.io/installation/) separately.
-Install [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation).
+Windows:
+
+```
+pip install rich yt-dlp platformdirs
+```
+
+Linux and macOS:
+
+```
+pip install rich yt-dlp platformdirs --break-system-packages
+```
+
+Optional, only for embedding thumbnails in opus, flac or vorbis files:
+
+```
+pip install mutagen
+```
 
 ## Usage
 
@@ -22,7 +37,7 @@ Install [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation).
 python music.py
 ```
 
-Type a song title to search. Results appear as a numbered table — enter a number to play, `d3` to download #3. Navigate with single-letter shortcuts: `l` library, `h` history, `,` settings, `0` exit.
+Type a song or artist and press Enter to search. Pick a result and press Enter to play it.
 
 **Direct play**
 
@@ -30,68 +45,46 @@ Type a song title to search. Results appear as a numbered table — enter a numb
 python music.py "Teri Ore"
 ```
 
-Searches, shows results, plays the first match. No prompts.
+Plays the first match. No prompts.
 
+### Keys
 
-## Usage Examples 
+| Where          | Key                                               |
+|----------------|---------------------------------------------------|
+| Everywhere     | Up/Down or j/k move, Enter select, Esc or q back  |
+| Search results | `a` add to queue, `d` download                    |
+| Library, History | `a` add to queue, `/` filter                    |
+| Queue          | `x` remove, `c` clear                             |
+| Now playing    | Left/Right seek, Space pause, `9` `0` volume, `n` next, `q` stop |
+| Settings       | Enter edit, Left/Right adjust, Space toggle       |
 
-Play directly:
+Library, History, Queue and Settings are in the menu on the home screen.
 
-```
-python music.py "Bheegi Si Bhaagi Si"
-python music.py "Linkin park - Numb"
-python music.py "Best of Mozart"
-```
+## Global command
 
-#  Or use (After adding global alias, To add the global alias read below)
-```
-music "Bheegi Si Bhaagi Si"  
-music "Linkin Park - Numb"
-music "Best of Mozart"
-```
+After this setup you can run `music "Linkin Park - Numb"` from anywhere, or just `music` for interactive mode.
 
-Open interactive mode:
+**Linux and macOS**
 
-```
-music
-```
-
-
-## Global Command Alias
-
-Use Music-CLI directly from terminal after setting it up properly from the given steps:
-
-```
-music "Bheegi Si Bhaagi Si"
-```
-This command directly plays the music directly. This is the simplest way to listen music. 
-
-### Linux / macOS
-
-Add to `~/.bashrc` or `~/.zshrc`:
+Add to `~/.bashrc` or `~/.zshrc`, replacing the path with yours:
 
 ```
 alias music='python ~/music-cli/music.py'
 ```
-Here, replace `~/music-cli/music.py` with the appropriate path.
 
-Reload shell:
+Then reload:
 
 ```
 source ~/.bashrc
 ```
 
----
-
-### Windows (PowerShell)
-
-Open PowerShell profile:
+**Windows (PowerShell)**
 
 ```
 notepad $PROFILE
 ```
 
-Add:
+Add this, replacing the path with yours, then restart PowerShell:
 
 ```
 function music {
@@ -99,30 +92,33 @@ function music {
 }
 ```
 
-Here, replace `C:\path\music.py` with the appropriate path.
-
-Restart PowerShell.
-
-
 ## How it works
 
-- Searches your local history and YouTube simultaneously. Local matches appear first (marked `⊘`), online results after (`◈`).
-- Streams by default. Set `auto_download: true` in settings to cache on play.
-- Downloaded songs go to `~/Music` (Linux/macOS/Windows). Configurable.
-- Play history and downloads tracked in a local SQLite database (`music.db`).
+- Search shows your saved songs and YouTube results together. Saved ones are marked green.
+- Songs stream by default. With `auto_download` on, each song you play is also saved in the background, so next time it plays from disk.
+- Downloads go to `~/Music` unless you change `download_dir`. Title and artist tags are embedded.
+- Config and the play history database (`music.db`) live in your user config and data folders.
 
 ## Settings
 
-Accessible from the interactive menu (`,`). Stored in `config.json` next to `music.py`.
+Open Settings from the home menu.
 
-| Key             | Default      | Description                        |
-|-----------------|--------------|------------------------------------|
-| download_dir    | ~/Music      | Where downloads are saved          |
-| audio_format    | mp3          | mp3 / m4a / wav                    |
-| audio_quality   | bestaudio    | bestaudio / 320 / 192 / worst      |
-| search_limit    | 5          | Max YouTube results per search     |
-| auto_download   | false        | Download every song you play; so that the same song can be played directly without loading again & again          |
-| search_timeout  | 20           | Seconds before search gives up     |
+| Key             | Default                          | Description                                  |
+|-----------------|----------------------------------|----------------------------------------------|
+| download_dir    | ~/Music                          | Where downloads are saved                    |
+| audio_format    | opus                             | opus, m4a, mp3, flac, wav, vorbis, aac       |
+| audio_quality   | bestaudio[acodec=opus]/bestaudio | yt-dlp format selector                       |
+| player          | mpv                              | mpv executable name or path                  |
+| search_limit    | 5                                | Results per search (1 to 25)                 |
+| search_timeout  | 20                               | Seconds before search gives up (5 to 120)    |
+| history_length  | 20                               | History entries shown (5 to 200)             |
+| volume          | 100                              | 0 to 130, applies immediately                |
+| repeat_mode     | off                              | off, one, all                                |
+| auto_download   | on                               | Save every song you play                     |
+| cookies_file    | none                             | cookies.txt for age-restricted videos        |
+| embed_thumbnail | off                              | Embed cover art in downloads                 |
+
+Thumbnails work with opus, m4a, mp3, flac and vorbis. Opus, flac and vorbis also need `mutagen`. Without it the download still works, just without cover art.
 
 ## License
 

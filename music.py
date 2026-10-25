@@ -8,6 +8,7 @@ import atexit
 import socket
 import shutil
 import hashlib
+import importlib.util
 import sqlite3
 import tempfile
 import threading
@@ -18,7 +19,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple, Callable, NamedTuple
 from urllib.parse import urlparse, parse_qs
-
 try:
     from platformdirs import user_config_dir, user_data_dir
     from rich.console import Console, Group
@@ -31,50 +31,34 @@ try:
     from yt_dlp import YoutubeDL
 except ImportError as e:
     sys.exit(f"Missing Python package: {e.name}\n  pip install rich yt-dlp platformdirs")
-
 if os.name == "nt":
     import msvcrt
 else:
     import select
     import termios
     import tty
-
 APP_NAME   = "music-cli"
 SCRIPT_DIR = Path(__file__).resolve().parent
 CONFIG_DIR = Path(user_config_dir(APP_NAME))
 DATA_DIR   = Path(user_data_dir(APP_NAME))
 CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-
 ACCENT = "cyan"
 MUTED  = "grey58"
 FAINT  = "grey27"
-
 console = Console(highlight=False)
-
-
 def say(text: str, style: str = MUTED):
     console.print(Text(f"  {text}", style=style))
-
-
 def fail(text: str):
     console.print(Text(f"  ✕  {text}", style="red"))
-
-
 WARNED = False
-
-
 def warn(text: str):
     global WARNED
     WARNED = True
     console.print(Text(f"  !  {text}", style="yellow"))
-
-
 def pause():
     say("Press Enter to continue")
     input()
-
-
 def hint_text(pairs, indent: int = 2) -> Text:
     t = Text(" " * indent, no_wrap=True, overflow="ellipsis")
     for i, (key, label) in enumerate(pairs):
@@ -83,16 +67,12 @@ def hint_text(pairs, indent: int = 2) -> Text:
         t.append(key, style=ACCENT)
         t.append(f" {label}", style=MUTED)
     return t
-
-
 def migrate_legacy():
     for name, dest in (("config.json", CONFIG_DIR / "config.json"),
                        ("music.db",    DATA_DIR / "music.db")):
         old = SCRIPT_DIR / name
         if old.exists() and not dest.exists():
             shutil.copy2(old, dest)
-
-
 def default_music_dir() -> Path:
     if os.name == "nt":
         music = Path.home() / "Music"
@@ -103,15 +83,11 @@ def default_music_dir() -> Path:
         music = Path(xdg) if xdg else Path.home() / "Music"
     music.mkdir(parents=True, exist_ok=True)
     return music
-
-
 def sanitize(title: str) -> str:
     bad = '\\/:*?"<>|'
     s = "".join(c for c in title
                 if c not in bad and unicodedata.category(c)[0] != "C")
     return s.strip(" .") or "untitled"
-
-
 def video_id(url: str) -> str:
     p = urlparse(url)
     q = parse_qs(p.query)
@@ -119,25 +95,18 @@ def video_id(url: str) -> str:
         return q["v"][0]
     tail = p.path.rstrip("/").rsplit("/", 1)[-1]
     return tail or hashlib.md5(url.encode()).hexdigest()[:11]
-
-
 def file_stem(title: str, url: str) -> str:
     return f"{sanitize(title)} [{sanitize(video_id(url))}]"
-
-
 def fmt(s) -> str:
     s = int(s) if s else 0
     h, rem = divmod(s, 3600)
     m, sec = divmod(rem, 60)
     return f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"
-
-
 AUDIO_FORMATS  = ("opus", "m4a", "mp3", "flac", "wav", "vorbis", "aac")
 AUDIO_EXT      = {"vorbis": "ogg"}
+THUMB_FORMATS  = ("opus", "m4a", "mp3", "flac", "vorbis")
 REPEAT_MODES   = ("off", "one", "all")
 CONFIG_VERSION = 2
-
-
 def _int_range(lo: int, hi: int):
     def parse(v):
         try:
@@ -148,8 +117,6 @@ def _int_range(lo: int, hi: int):
             raise ValueError(f"must be between {lo} and {hi}")
         return n
     return parse
-
-
 def _choice(options):
     def parse(v):
         v = str(v).strip().lower()
@@ -157,8 +124,6 @@ def _choice(options):
             raise ValueError("choose one of: " + ", ".join(options))
         return v
     return parse
-
-
 def _bool(v):
     v = str(v).strip().lower()
     if v in ("1", "true", "yes", "on"):
@@ -166,8 +131,6 @@ def _bool(v):
     if v in ("0", "false", "no", "off"):
         return False
     raise ValueError("enter yes or no")
-
-
 def _dir(v):
     try:
         p = Path(str(v)).expanduser()
@@ -175,22 +138,16 @@ def _dir(v):
     except OSError as e:
         raise ValueError(f"cannot use that directory ({e.strerror or e})") from None
     return str(p)
-
-
 def _command(v):
     v = str(v).strip()
     if not v or not shutil.which(v):
         raise ValueError("command not found on PATH")
     return v
-
-
 def _text(v):
     v = str(v).strip()
     if not v:
         raise ValueError("must not be empty")
     return v
-
-
 def _cookies(v):
     v = str(v).strip().strip("'\"")
     if v.lower() in ("", "none", "off", "clear", "remove"):
@@ -205,8 +162,6 @@ def _cookies(v):
     if "\t" not in head and "# Netscape HTTP Cookie File" not in head:
         raise ValueError("not a Netscape-format cookies.txt file")
     return str(p.resolve())
-
-
 SCHEMA = {
     "download_dir":   _dir,
     "audio_format":   _choice(AUDIO_FORMATS),
@@ -219,8 +174,8 @@ SCHEMA = {
     "repeat_mode":    _choice(REPEAT_MODES),
     "auto_download":  _bool,
     "cookies_file":   _cookies,
+    "embed_thumbnail": _bool,
 }
-
 LABELS = {
     "download_dir":   "Download folder",
     "audio_format":   "Audio format",
@@ -233,8 +188,8 @@ LABELS = {
     "repeat_mode":    "Repeat mode",
     "auto_download":  "Auto-download",
     "cookies_file":   "Cookies file",
+    "embed_thumbnail": "Embed thumbnail",
 }
-
 SETTING_HELP = {
     "download_dir":   "Folder for downloaded songs",
     "audio_format":   ", ".join(AUDIO_FORMATS),
@@ -247,9 +202,8 @@ SETTING_HELP = {
     "repeat_mode":    ", ".join(REPEAT_MODES),
     "auto_download":  "yes or no",
     "cookies_file":   "optional cookies.txt for age-restricted videos; 'none' clears",
+    "embed_thumbnail": "cover art in downloads; opus, flac, vorbis need mutagen",
 }
-
-
 def display_value(key: str, value: Any) -> str:
     if isinstance(value, bool):
         return "on" if value else "off"
@@ -260,8 +214,6 @@ def display_value(key: str, value: Any) -> str:
     if key == "cookies_file" and not value:
         return "not set"
     return str(value)
-
-
 @contextmanager
 def raw_keys():
     if os.name == "nt" or not sys.stdin.isatty():
@@ -274,8 +226,6 @@ def raw_keys():
         yield
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
-
-
 _SPECIAL = {" ": "SPACE", "\r": "ENTER", "\n": "ENTER", "\t": "TAB",
             "\x7f": "BS", "\x08": "BS", "\x1b": "ESC", "#": "SHARP"}
 _ARROWS  = {"A": "UP", "B": "DOWN", "C": "RIGHT", "D": "LEFT", "H": "HOME", "F": "END"}
@@ -285,8 +235,6 @@ _MODS    = {"2": "shift+", "3": "alt+", "4": "shift+alt+",
             "5": "ctrl+", "6": "ctrl+shift+", "7": "ctrl+alt+"}
 _WIN_KEYS = {72: "UP", 80: "DOWN", 75: "LEFT", 77: "RIGHT", 73: "PGUP",
              81: "PGDWN", 71: "HOME", 79: "END", 82: "INS", 83: "DEL"}
-
-
 def _key_name(ch: str) -> Optional[str]:
     if not ch:
         return None
@@ -295,14 +243,10 @@ def _key_name(ch: str) -> Optional[str]:
     if ord(ch) < 32:
         return f"ctrl+{chr(ord(ch) + 96)}"
     return ch
-
-
 def _read_more(fd: int, wait: float = 0.03) -> str:
     if select.select([fd], [], [], wait)[0]:
         return os.read(fd, 1).decode(errors="ignore")
     return ""
-
-
 def read_key(timeout: float) -> Optional[str]:
     if not sys.stdin.isatty():
         time.sleep(timeout)
@@ -317,7 +261,6 @@ def read_key(timeout: float) -> Optional[str]:
                 return _key_name(ch)
             time.sleep(0.02)
         return None
-
     fd = sys.stdin.fileno()
     if not select.select([fd], [], [], timeout)[0]:
         return None
@@ -332,7 +275,6 @@ def read_key(timeout: float) -> Optional[str]:
     ch = raw.decode(errors="ignore")
     if ch != "\x1b":
         return _key_name(ch)
-
     nxt = _read_more(fd)
     if not nxt:
         return "ESC"
@@ -353,8 +295,6 @@ def read_key(timeout: float) -> Optional[str]:
         return prefix + name if name else None
     name = _key_name(nxt)
     return f"alt+{name}" if name else None
-
-
 class Config:
     DEFAULTS = {
         "audio_format":   "opus",
@@ -367,13 +307,12 @@ class Config:
         "repeat_mode":    "off",
         "auto_download":  True,
         "cookies_file":   "",
+        "embed_thumbnail": False,
         "config_version": CONFIG_VERSION,
     }
-
     def __init__(self):
         self.path  = CONFIG_DIR / "config.json"
         self._data = self._load()
-
     def _load(self) -> Dict[str, Any]:
         base = {**self.DEFAULTS, "download_dir": str(default_music_dir())}
         if not self.path.exists():
@@ -385,13 +324,11 @@ class Config:
         except json.JSONDecodeError:
             warn("Config is corrupted. Using defaults.")
             return base
-
         ver = saved.get("config_version", 1)
         if not isinstance(ver, int) or ver < 2:
             saved.pop("embed_thumbnail", None)
             if saved.get("audio_format") == "mp3":
                 saved["audio_format"] = "opus"
-
         for key, value in saved.items():
             parser = SCHEMA.get(key)
             if parser is None:
@@ -403,18 +340,13 @@ class Config:
                 warn(f"Ignoring saved {key}: {err}")
         base["config_version"] = CONFIG_VERSION
         return base
-
     def save(self):
         self.path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
-
     def get(self, key: str, default: Any = None) -> Any:
         return self._data.get(key, default)
-
     def set(self, key: str, value: Any):
         self._data[key] = value
         self.save()
-
-
 class DB:
     def __init__(self, path: Path):
         self.path = path
@@ -434,7 +366,6 @@ class DB:
                     play_count  INTEGER DEFAULT 1
                 );
             ''')
-
     @contextmanager
     def _conn(self):
         conn = sqlite3.connect(self.path)
@@ -444,7 +375,6 @@ class DB:
                 yield conn
         finally:
             conn.close()
-
     def record_play(self, url, title, uploader, duration, local_path=None):
         h   = hashlib.md5(url.encode()).hexdigest()[:12]
         now = datetime.now().isoformat()
@@ -467,7 +397,6 @@ class DB:
                     (url, h, title, uploader, duration, local_path,
                      1 if local_path else 0, now, now)
                 )
-
     def record_download(self, url, title, uploader, duration, path):
         h = hashlib.md5(url.encode()).hexdigest()[:12]
         with self._conn() as c:
@@ -481,11 +410,9 @@ class DB:
                        VALUES (?,?,?,?,?,?,1,0)''',
                     (url, h, title, uploader, duration, path)
                 )
-
     def set_local_path(self, url, path):
         with self._conn() as c:
             c.execute('UPDATE songs SET local_path=?, downloaded=1 WHERE url=?', (path, url))
-
     def search_local(self, q) -> List[Dict]:
         with self._conn() as c:
             rows = c.execute(
@@ -493,27 +420,22 @@ class DB:
                 (f"%{q.lower()}%",)
             ).fetchall()
         return [dict(r) for r in rows]
-
     def downloaded(self) -> List[Dict]:
         with self._conn() as c:
             rows = c.execute(
                 'SELECT * FROM songs WHERE downloaded=1 AND local_path IS NOT NULL ORDER BY last_played DESC, id DESC'
             ).fetchall()
         return [dict(r) for r in rows if Path(r['local_path']).exists()]
-
     def history(self, limit=20) -> List[Dict]:
         with self._conn() as c:
             rows = c.execute(
                 'SELECT * FROM songs WHERE last_played IS NOT NULL ORDER BY last_played DESC LIMIT ?', (limit,)
             ).fetchall()
         return [dict(r) for r in rows]
-
     def by_url(self, url) -> Optional[Dict]:
         with self._conn() as c:
             r = c.execute('SELECT * FROM songs WHERE url=?', (url,)).fetchone()
         return dict(r) if r else None
-
-
 class MpvIPC:
     def __init__(self, path: str):
         self.path  = path
@@ -522,7 +444,6 @@ class MpvIPC:
         self._rf   = None
         self._wf   = None
         self._buf  = b""
-
     def connect(self, timeout=5.0) -> bool:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -543,13 +464,11 @@ class MpvIPC:
                 self.close()
                 time.sleep(0.1)
         return False
-
     def send(self, data: bytes):
         if self._wf:
             self._wf.write(data)
         else:
             self._sock.sendall(data)
-
     def readline(self) -> bytes:
         if self._rf:
             return self._rf.readline()
@@ -560,7 +479,6 @@ class MpvIPC:
             self._buf += chunk
         line, self._buf = self._buf.split(b"\n", 1)
         return line
-
     def close(self):
         for name in ("_sock", "_rf", "_wf"):
             h = getattr(self, name)
@@ -570,11 +488,8 @@ class MpvIPC:
                     h.close()
             except OSError:
                 pass
-
-
 class MpvController:
     PROPS = ("time-pos", "duration", "pause", "volume", "mute")
-
     def __init__(self, cmd: str, volume: int = 100, cookies: str = ""):
         self.cmd    = cmd
         self.volume = volume
@@ -586,11 +501,9 @@ class MpvController:
         self._lock  = threading.Lock()
         self.sock   = (rf"\\.\pipe\{APP_NAME}-{os.getpid()}" if os.name == "nt"
                        else str(Path(tempfile.gettempdir()) / f"{APP_NAME}-{os.getpid()}.sock"))
-
     def alive(self) -> bool:
         return (self.proc is not None and self.proc.poll() is None
                 and self.ipc is not None and not self.ipc.dead)
-
     def start(self) -> str:
         if self.alive():
             return "ok"
@@ -601,7 +514,6 @@ class MpvController:
             f"--log-file={os.devnull}", f"--input-ipc-server={self.sock}",
         ]
         if self.cookies and Path(self.cookies).is_file():
-            # %N% length-prefix quoting keeps paths containing commas or '=' intact
             args.append(f"--ytdl-raw-options=cookies=%{len(self.cookies.encode())}%{self.cookies}")
         try:
             self.proc = subprocess.Popen(
@@ -612,12 +524,10 @@ class MpvController:
             return "missing"
         except OSError:
             return "fail"
-
         ipc = MpvIPC(self.sock)
         if not ipc.connect():
             self._cleanup()
             return "fail"
-
         self.ipc    = ipc
         self.events = queue.Queue()
         self.state  = {}
@@ -626,7 +536,6 @@ class MpvController:
         for i, prop in enumerate(self.PROPS, 1):
             self.command("observe_property", i, prop)
         return "ok"
-
     @staticmethod
     def _reader(ipc: MpvIPC, events: "queue.Queue", state: Dict[str, Any]):
         try:
@@ -648,7 +557,6 @@ class MpvController:
         finally:
             ipc.dead = True
             events.put(("dead", None))
-
     def command(self, *args) -> bool:
         if not self.ipc:
             return False
@@ -658,7 +566,6 @@ class MpvController:
             return True
         except OSError:
             return False
-
     def reset(self):
         self.state.clear()
         while True:
@@ -666,7 +573,6 @@ class MpvController:
                 self.events.get_nowait()
             except queue.Empty:
                 break
-
     def _cleanup(self):
         if self.ipc:
             self.ipc.close()
@@ -679,7 +585,6 @@ class MpvController:
                 os.unlink(self.sock)
             except OSError:
                 pass
-
     def shutdown(self):
         if self.proc and self.proc.poll() is None:
             self.command("quit")
@@ -688,47 +593,33 @@ class MpvController:
             except subprocess.TimeoutExpired:
                 pass
         self._cleanup()
-
-
 class QuietLogger:
     """Keeps yt-dlp from writing over the full-screen display."""
     def debug(self, msg): pass
     def info(self, msg): pass
     def warning(self, msg): pass
     def error(self, msg): pass
-
-
-HEAD_H = 4   # lines used by header_lines()
-FOOT_H = 3   # status line, key hints, bottom margin
-
-
+HEAD_H = 4
+FOOT_H = 3
 class TUI:
     """Owns the full-screen terminal session (alternate screen + raw keys)."""
-
     def __init__(self):
         self._stack: Optional[ExitStack] = None
         self._screen = None
-
     def __enter__(self):
         self._stack = ExitStack()
         self._screen = self._stack.enter_context(console.screen(hide_cursor=True))
         self._stack.enter_context(raw_keys())
         return self
-
     def __exit__(self, *exc):
         if self._stack:
             self._stack.close()
         self._stack = self._screen = None
         return False
-
     def draw(self, renderable):
         if self._screen is not None:
             self._screen.update(renderable)
-
-
 tui = TUI()
-
-
 def printable(key: Optional[str]) -> Optional[str]:
     if key == "SPACE":
         return " "
@@ -737,21 +628,16 @@ def printable(key: Optional[str]) -> Optional[str]:
     if key and len(key) == 1 and key.isprintable():
         return key
     return None
-
-
 def clean_error(e) -> str:
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e)).replace("\n", " ").strip()
     msg = msg.replace("ERROR: ", "")
     msg = re.sub(r"^\[[^\]]+\]\s*[\w-]+:\s*", "", msg)
     return msg.split(". ")[0].rstrip(".")[:160]
-
-
 def header_lines(player: "Player", crumbs) -> List:
     left = Text("  music", style=f"bold {ACCENT}", no_wrap=True)
     for c in crumbs:
         left.append("  ›  ", style=FAINT)
         left.append(c if len(c) <= 40 else c[:39] + "…", style=MUTED)
-
     parts = []
     if player.queue:
         parts.append(f"{len(player.queue)} queued")
@@ -759,14 +645,11 @@ def header_lines(player: "Player", crumbs) -> List:
         parts.append(f"repeat {player.cfg.get('repeat_mode')}")
     parts.append(f"vol {player.cfg.get('volume')}%")
     right = Text("  ·  ".join(parts) + "  ", style=MUTED, no_wrap=True)
-
     bar = Table.grid(expand=True)
     bar.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
     bar.add_column(justify="right", no_wrap=True)
     bar.add_row(left, right)
     return [Text(), bar, Padding(Rule(style=FAINT), (0, 2)), Text()]
-
-
 def compose(player: "Player", crumbs, body: List, status: Optional[Text] = None, hints=()):
     """Header on top, hints pinned to the bottom, body in between."""
     head = header_lines(player, crumbs)
@@ -775,18 +658,14 @@ def compose(player: "Player", crumbs, body: List, status: Optional[Text] = None,
     used = len(console.render_lines(block, pad=False)) if body else 0
     room = console.size.height - len(head) - len(foot) - used
     return Group(*head, block, *([Text()] * max(0, room)), *foot)
-
-
 def busy(player: "Player", crumbs, text: str, fn: Callable, cancellable: bool = True):
     """Run fn in a thread behind a spinner. Returns (finished, value)."""
     box: Dict[str, Any] = {}
-
     def work():
         try:
             box["value"] = fn()
         except Exception as e:
             box["error"] = e
-
     t = threading.Thread(target=work, daemon=True)
     t.start()
     spinner = Spinner("dots", text=Text(text, style=MUTED), style=ACCENT)
@@ -802,8 +681,6 @@ def busy(player: "Player", crumbs, text: str, fn: Callable, cancellable: bool = 
         if cancellable and key == "ESC":
             return False, None
     return True, box.get("value")
-
-
 def notice(player: "Player", crumbs, title: str, lines=(), style: str = "red", icon: str = "✕"):
     body = [Text(), Text.assemble((f"  {icon}  ", style), (title, "bold"))]
     body.append(Text())
@@ -819,12 +696,9 @@ def notice(player: "Player", crumbs, title: str, lines=(), style: str = "red", i
                 return
     except KeyboardInterrupt:
         return
-
-
 class NowPlaying:
     KEYS = (("← →", "seek"), ("space", "pause"), ("9 0", "volume"),
             ("n", "next"), ("q", "stop"))
-
     def __init__(self, player: "Player", title: str, uploader: str, duration, source: str):
         self.player   = player
         self.title    = title
@@ -832,14 +706,12 @@ class NowPlaying:
         self.duration = duration
         self.source   = source
         self.stage    = "loading"
-
     def signature(self):
         st  = self.player.mpv.state
         pos = st.get("time-pos")
         return (None if pos is None else int(pos), bool(st.get("pause")),
                 st.get("volume"), bool(st.get("mute")), self.stage,
                 len(self.player.queue), tuple(console.size))
-
     def render(self):
         st     = self.player.mpv.state
         pos    = st.get("time-pos")
@@ -849,14 +721,11 @@ class NowPlaying:
         muted  = bool(st.get("mute"))
         width  = console.size.width
         bar_w  = max(16, min(56, width - 26))
-
         head = Text(no_wrap=True, overflow="ellipsis")
         head.append(f"  {'⏸' if paused else '▶'}  ", style=ACCENT)
         head.append(self.title, style="bold")
-
         sub = Text(f"     {self.uploader}" if self.uploader else "",
                    style=MUTED, no_wrap=True, overflow="ellipsis")
-
         if pos is None:
             bar   = ProgressBar(pulse=True, width=bar_w, style=FAINT, pulse_style=ACCENT)
             clock = Text(self.stage, style=MUTED)
@@ -867,7 +736,6 @@ class NowPlaying:
             clock = Text(f"{fmt(pos)} / {fmt(dur)}" if dur else fmt(pos), style=MUTED)
         row = Table.grid(padding=(0, 2))
         row.add_row(bar, clock)
-
         parts = []
         if muted:
             parts.append("muted")
@@ -875,17 +743,13 @@ class NowPlaying:
             parts.append(f"vol {vol:.0f}%")
         parts.append(self.source)
         info = Text("     " + "  ·  ".join(parts), style=MUTED, no_wrap=True)
-
         body = [Text(), head, sub, Text(), Padding(row, (0, 0, 0, 5)), Text(), info]
-
         q = self.player.queue
         if q:
             more = f"  +{len(q) - 1} more" if len(q) > 1 else ""
             body += [Text(), Text(f"     Up next  {q[0]['title']}{more}",
                                   style=MUTED, no_wrap=True, overflow="ellipsis")]
         return compose(self.player, ("now playing",), body, None, self.KEYS)
-
-
 class Player:
     def __init__(self, config: Config, db: DB):
         self.cfg = config
@@ -899,7 +763,6 @@ class Player:
         self._inflight: set = set()
         self._threads: List[threading.Thread] = []
         atexit.register(self.mpv.shutdown)
-
     def apply_setting(self, key: str, value: Any):
         if key == "volume":
             self.mpv.volume = value
@@ -914,14 +777,12 @@ class Player:
         elif key == "cookies_file":
             self.mpv.shutdown()
             self.mpv.cookies = value
-
     def _ydl_opts(self, **opts) -> Dict[str, Any]:
         cookies = self.cfg.get("cookies_file")
         if cookies and Path(cookies).is_file():
             opts["cookiefile"] = cookies
         opts["logger"] = QuietLogger()
         return opts
-
     def yt_search(self, query, limit=5) -> List[Dict]:
         opts = self._ydl_opts(
             quiet=True, no_warnings=True, extract_flat=True,
@@ -933,16 +794,13 @@ class Player:
             return [e for e in (info or {}).get("entries", []) if e]
         except Exception:
             return []
-
     def search(self, query) -> Tuple[List[Dict], List[Dict]]:
         return self.db.search_local(query), self.yt_search(query, self.cfg.get("search_limit"))
-
     def _local(self, url) -> Optional[str]:
         e = self.db.by_url(url)
         if e and e.get("local_path") and Path(e["local_path"]).exists():
             return e["local_path"]
         return None
-
     def _stream_url(self, url) -> Optional[str]:
         opts = self._ydl_opts(
             quiet=True, no_warnings=True, skip_download=True,
@@ -955,7 +813,6 @@ class Player:
         except Exception as e:
             self.last_error = clean_error(e)
             return None
-
     def download(self, url, title, on_progress=None) -> Optional[str]:
         stem  = file_stem(title, url)
         codec = self.cfg.get("audio_format")
@@ -963,22 +820,27 @@ class Player:
         out   = self.download_dir / f"{stem}.{ext}"
         if out.exists():
             return str(out)
-
         def hook(d):
             if on_progress and d.get("status") == "downloading":
                 total = d.get("total_bytes") or d.get("total_bytes_estimate")
                 if total:
                     on_progress(d.get("downloaded_bytes", 0) / total * 100)
-
+        pps = [
+            {"key": "FFmpegExtractAudio", "preferredcodec": codec},
+            {"key": "FFmpegMetadata", "add_metadata": True},
+        ]
+        thumb = bool(self.cfg.get("embed_thumbnail")) and codec in THUMB_FORMATS and (
+            codec in ("mp3", "m4a") or importlib.util.find_spec("mutagen") is not None)
+        if thumb:
+            pps = ([{"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"}]
+                   + pps + [{"key": "EmbedThumbnail"}])
         opts = self._ydl_opts(
             format=self.cfg.get("audio_quality"),
             outtmpl=str(self.download_dir / f"{stem.replace('%', '%%')}.%(ext)s"),
             quiet=True, no_warnings=True, noprogress=True,
             progress_hooks=[hook],
-            postprocessors=[
-                {"key": "FFmpegExtractAudio", "preferredcodec": codec},
-                {"key": "FFmpegMetadata", "add_metadata": True},
-            ],
+            writethumbnail=thumb,
+            postprocessors=pps,
         )
         try:
             with YoutubeDL(opts) as ydl:
@@ -987,16 +849,13 @@ class Player:
         except Exception as e:
             self.last_error = clean_error(e)
             return None
-
     def is_downloading(self, url) -> bool:
         return url in self._inflight
-
     def download_async(self, track: Dict, on_done: Callable[[Optional[str]], None]) -> bool:
         url = track["url"]
         if url in self._inflight:
             return False
         self._inflight.add(url)
-
         def work():
             path = None
             try:
@@ -1007,17 +866,14 @@ class Player:
             finally:
                 self._inflight.discard(url)
                 on_done(path)
-
         t = threading.Thread(target=work, daemon=True)
         self._threads.append(t)
         t.start()
         return True
-
     def _bg_download(self, url, title):
         if url in self._inflight:
             return
         self._inflight.add(url)
-
         def work():
             try:
                 path = self.download(url, title)
@@ -1025,20 +881,16 @@ class Player:
                     self.db.set_local_path(url, path)
             finally:
                 self._inflight.discard(url)
-
         t = threading.Thread(target=work, daemon=True)
         self._threads.append(t)
         t.start()
-
     def wait_downloads(self):
         pending = [t for t in self._threads if t.is_alive()]
         if pending:
             busy(self, ("exit",), "Finishing downloads",
                  lambda: [t.join() for t in pending])
-
     def enqueue(self, track: Dict):
         self.queue.append(track)
-
     def play(self, url, title, uploader="", duration=0):
         item: Optional[Dict] = {"url": url, "title": title,
                                 "uploader": uploader, "duration": duration}
@@ -1069,7 +921,6 @@ class Player:
             item = self.queue.pop(0) if self.queue else None
         if failed:
             self._report(failed)
-
     def _report(self, failed: List[Tuple[str, str]]):
         title, err = failed[-1]
         lines = []
@@ -1086,34 +937,28 @@ class Player:
                              "to play age-restricted videos.")
         short = title if len(title) <= 48 else title[:47] + "…"
         notice(self, ("now playing",), f"Couldn't play {short}", lines)
-
     def _play_one(self, url, title, uploader="", duration=0) -> str:
         self.last_error = ""
         local = self._local(url)
         self.db.record_play(url, title, uploader, duration, local)
         view = NowPlaying(self, title, uploader, duration, "saved" if local else "streaming")
         tui.draw(view.render())
-
         if local:
             return self._mpv(local, view)
-
         if self.cfg.get("auto_download"):
             self._bg_download(url, title)
-
         view.stage = "loading stream"
         tui.draw(view.render())
         try:
             stream = self._stream_url(url)
         except KeyboardInterrupt:
             return "stop"
-
         status = self._mpv(stream, view) if stream else "fail"
         if status == "fail":
             view.stage = "retrying"
             tui.draw(view.render())
             status = self._mpv(url, view)
         return status
-
     def _mpv(self, target, view: NowPlaying) -> str:
         started = self.mpv.start()
         if started == "missing":
@@ -1122,13 +967,11 @@ class Player:
         if started != "ok":
             self.last_error = "Could not start mpv."
             return "fail"
-
         self.mpv.reset()
         view.stage = "buffering"
         if not self.mpv.command("loadfile", target, "replace"):
             return "fail"
         return self._watch(view)
-
     def _watch(self, view: NowPlaying) -> str:
         last = None
         try:
@@ -1151,7 +994,6 @@ class Player:
             self.mpv.command("stop")
             self._await_end()
             return "stop"
-
     def _poll_events(self) -> Optional[str]:
         while True:
             try:
@@ -1166,7 +1008,6 @@ class Player:
                 if info == "eof":
                     return "ok"
                 return "fail" if info == "error" else "skip"
-
     def _await_end(self):
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
@@ -1176,8 +1017,6 @@ class Player:
                 continue
             if kind in ("end", "dead"):
                 return
-
-
 def check_deps():
     missing = [c for c in ("mpv", "ffmpeg") if not shutil.which(c)]
     if missing:
@@ -1187,15 +1026,11 @@ def check_deps():
         say("ffmpeg  https://ffmpeg.org")
         console.print()
         sys.exit(1)
-
-
 def song_url(r) -> Optional[str]:
     if r.get("url"):
         return r["url"]
     vid = r.get("id") or r.get("video_id")
     return f"https://www.youtube.com/watch?v={vid}" if vid else None
-
-
 def to_track(r: Dict) -> Dict:
     return {
         "url":      song_url(r),
@@ -1203,8 +1038,6 @@ def to_track(r: Dict) -> Dict:
         "uploader": r.get("uploader") or r.get("channel") or "",
         "duration": r.get("duration_seconds") or r.get("duration") or 0,
     }
-
-
 def merge_results(offline, online) -> List[Dict]:
     combined, seen = [], set()
     for rows in (offline, online):
@@ -1217,13 +1050,8 @@ def merge_results(offline, online) -> List[Dict]:
             r["_source"] = "offline" if local and Path(local).exists() else "online"
             combined.append(r)
     return combined
-
-
-# ─────────────────────────────── screens ────────────────────────────────
-
 class Screen:
     """Base for full-screen views: draw when something changed, batch keys."""
-
     def __init__(self, app: "App", crumbs=()):
         self.app    = app
         self.player = app.player
@@ -1232,26 +1060,20 @@ class Screen:
         self.result: Any = None
         self.rev    = 0
         self._flash = ("", MUTED, 0.0)
-
     def flash(self, text: str, style: str = MUTED, secs: float = 3.5):
         self._flash = (text, style, time.monotonic() + secs)
         self.rev += 1
-
     def flash_text(self) -> Tuple[str, str]:
         text, style, until = self._flash
         if text and time.monotonic() < until:
             return text, style
         return "", MUTED
-
     def render(self):
         raise NotImplementedError
-
     def on_key(self, key: str):
         pass
-
     def on_interrupt(self):
         self.done = True
-
     def run(self):
         last = None
         while not self.done:
@@ -1269,20 +1091,15 @@ class Screen:
                 self.on_interrupt()
                 self.rev += 1
         return self.result
-
-
 class Col(NamedTuple):
     title: str
     get: Callable[[Dict], Any]
-    width: Optional[int] = None      # None = flexible
+    width: Optional[int] = None
     style: str = ""
     justify: str = "left"
-    show_at: int = 0                 # hide this column on terminals narrower than this
-
-
+    show_at: int = 0
 class ListScreen(Screen):
     """Scrollable, filterable list. Enter selects; letter keys trigger bindings."""
-
     def __init__(self, app, crumbs, source: Callable[[], List[Dict]], columns: List[Col], *,
                  select_label: str = "play", on_select: Optional[Callable] = None,
                  bindings: Optional[Dict[str, Tuple[str, Callable, bool]]] = None,
@@ -1307,29 +1124,23 @@ class ListScreen(Screen):
         self.items: List[Dict] = []
         self.view:  List[Dict] = []
         self.refresh()
-
     @staticmethod
     def _match(item: Dict, tokens: List[str]) -> bool:
         hay = f"{item.get('title') or ''} {item.get('uploader') or item.get('channel') or ''}".lower()
         return all(t in hay for t in tokens)
-
     def refresh(self):
         self.items = list(self.source())
         tokens = self.query.lower().split()
         self.view = [i for i in self.items if self._match(i, tokens)] if tokens else self.items
         self.index = max(0, min(self.index, len(self.view) - 1))
-
     def current(self) -> Optional[Dict]:
         return self.view[self.index] if self.view else None
-
     def _room(self) -> int:
         extra = (1 if self.show_header else 0) + (1 if (self.filtering or self.query) else 0)
         return max(1, console.size.height - HEAD_H - FOOT_H - extra)
-
     def _move(self, delta: int):
         if self.view:
             self.index = max(0, min(len(self.view) - 1, self.index + delta))
-
     def on_key(self, key: str):
         if self.filtering:
             return self._filter_key(key)
@@ -1361,7 +1172,6 @@ class ListScreen(Screen):
                 return
             fn(item)
             self.refresh()
-
     def _filter_key(self, key: str):
         if key in ("UP", "DOWN", "PGUP", "PGDWN"):
             self._move({"UP": -1, "DOWN": 1}.get(key, 0) or
@@ -1387,7 +1197,6 @@ class ListScreen(Screen):
         self.index = 0
         self.offset = 0
         self.refresh()
-
     def _activate(self):
         item = self.current()
         if item is None:
@@ -1397,7 +1206,6 @@ class ListScreen(Screen):
         elif self.on_select:
             self.on_select(item)
             self.refresh()
-
     def hints(self):
         if self.filtering:
             return (("type", "filter"), ("enter", "keep"), ("esc", "clear"))
@@ -1407,17 +1215,14 @@ class ListScreen(Screen):
             h.append(("/", "filter"))
         h.append(("esc", "back"))
         return h
-
     def footer_override(self) -> Optional[Text]:
         return None
-
     def _scroll(self, room: int):
         if self.index < self.offset:
             self.offset = self.index
         elif self.index >= self.offset + room:
             self.offset = self.index - room + 1
         self.offset = max(0, min(self.offset, max(0, len(self.view) - room)))
-
     def _table(self, room: int):
         t = Table.grid(expand=True, padding=(0, 1))
         t.add_column(width=1)
@@ -1439,7 +1244,6 @@ class ListScreen(Screen):
                 cells.append(Text("" if v is None else str(v), style=style))
             t.add_row(Text("›", style=ACCENT) if sel else Text(" "), *cells)
         return Padding(t, (0, 2))
-
     def render(self):
         room = self._room()
         self._scroll(room)
@@ -1456,7 +1260,6 @@ class ListScreen(Screen):
         else:
             msg = "No matches." if self.query else self.empty
             body += [Text(), Text(f"  {msg}", style=MUTED)]
-
         status = self.footer_override()
         if status is None:
             text, style = self.flash_text()
@@ -1470,31 +1273,24 @@ class ListScreen(Screen):
                     status.append("      ")
                     status.append_text(self.legend)
         return compose(self.player, self.crumbs, body, status, self.hints())
-
-
 class HomeScreen(Screen):
     MENU = ("Library", "History", "Queue", "Settings", "Quit")
-
     def __init__(self, app: "App"):
         super().__init__(app, ())
         self.query = ""
         self.index = 0
         self.saved = 0
         self._count()
-
     def _count(self):
         self.saved = len(self.app.db.downloaded())
-
     def detail(self, name: str) -> str:
         if name == "Library" and self.saved:
             return f"{self.saved} saved"
         if name == "Queue" and self.player.queue:
             return f"{len(self.player.queue)} queued"
         return ""
-
     def on_interrupt(self):
         self.done = True
-
     def on_key(self, key: str):
         if key == "ctrl+d":
             self.done = True
@@ -1522,7 +1318,6 @@ class HomeScreen(Screen):
             ch = printable(key)
             if ch is not None and not (ch == " " and not self.query):
                 self.query += ch
-
     def _open(self, name: str):
         a = self.app
         if name == "Library":
@@ -1535,7 +1330,6 @@ class HomeScreen(Screen):
             a.open_settings()
         elif name == "Quit":
             self.done = True
-
     def render(self):
         typing = bool(self.query)
         field = Text("  ", no_wrap=True, overflow="ellipsis")
@@ -1545,7 +1339,6 @@ class HomeScreen(Screen):
         else:
             field.append("█", style=ACCENT)
             field.append(" Type a song or artist", style=FAINT)
-
         menu = Table.grid(padding=(0, 1))
         menu.add_column(width=1)
         menu.add_column(width=12, no_wrap=True)
@@ -1556,7 +1349,6 @@ class HomeScreen(Screen):
             menu.add_row(Text("›", style=ACCENT) if sel else Text(" "),
                          Text(name, style=label_style),
                          Text(self.detail(name), style=FAINT if typing else MUTED))
-
         body = [Text(), Text("  Search", style="bold"), Text(), field,
                 Text(), Text(), Padding(menu, (0, 0, 0, 2))]
         hints = ((("enter", "search"), ("esc", "clear")) if typing else
@@ -1564,13 +1356,10 @@ class HomeScreen(Screen):
         text, style = self.flash_text()
         status = Text(f"  {text}", style=style) if text else None
         return compose(self.player, (), body, status, hints)
-
-
 class SettingsScreen(ListScreen):
     CHOICES = {"audio_format": AUDIO_FORMATS, "repeat_mode": REPEAT_MODES}
     RANGES  = {"search_limit": (1, 25), "search_timeout": (5, 120),
                "history_length": (5, 200), "volume": (0, 130)}
-
     def __init__(self, app: "App"):
         cfg = app.config
         super().__init__(
@@ -1581,7 +1370,6 @@ class SettingsScreen(ListScreen):
              Col("",        lambda i: SETTING_HELP[i["key"]], None, FAINT, show_at=100)],
             select_label="edit", on_select=self._enter, filterable=False)
         self.edit: Optional[Dict[str, str]] = None
-
     def _commit(self, key: str, raw: Any) -> Optional[str]:
         try:
             value = SCHEMA[key](str(raw))
@@ -1591,7 +1379,6 @@ class SettingsScreen(ListScreen):
         self.player.apply_setting(key, value)
         self.flash(f"{LABELS[key]}  ·  {display_value(key, value)}", "green")
         return None
-
     def _enter(self, item: Dict):
         key = item["key"]
         cur = self.app.config.get(key)
@@ -1603,7 +1390,6 @@ class SettingsScreen(ListScreen):
                 self._commit(key, choice)
         else:
             self.edit = {"key": key, "buf": "" if cur in (None, "") else str(cur), "error": ""}
-
     def _adjust(self, key: str, direction: int):
         cfg = self.app.config
         cur = cfg.get(key)
@@ -1621,7 +1407,6 @@ class SettingsScreen(ListScreen):
         err = self._commit(key, new)
         if err:
             self.flash(err, "red")
-
     def on_key(self, key: str):
         if self.edit is not None:
             return self._edit_key(key)
@@ -1636,7 +1421,6 @@ class SettingsScreen(ListScreen):
                 self._adjust(item["key"], 1)
             return
         super().on_key(key)
-
     def _edit_key(self, key: str):
         e = self.edit
         assert e is not None
@@ -1657,18 +1441,15 @@ class SettingsScreen(ListScreen):
             ch = printable(key)
             if ch is not None:
                 e["buf"] += ch
-
     def on_interrupt(self):
         if self.edit is not None:
             self.edit = None
         else:
             self.done = True
-
     def hints(self):
         if self.edit is not None:
             return (("enter", "save"), ("esc", "cancel"), ("ctrl+u", "clear"))
         return (("↑↓", "move"), ("enter", "edit"), ("← →", "adjust"), ("esc", "back"))
-
     def footer_override(self) -> Optional[Text]:
         if self.edit is None:
             return None
@@ -1679,8 +1460,6 @@ class SettingsScreen(ListScreen):
         err = self.edit["error"]
         t.append("   " + (err or SETTING_HELP[k]), style="red" if err else FAINT)
         return t
-
-
 def pick_option(app: "App", crumbs, options: List[str], current: Any) -> Optional[str]:
     items = [{"title": o} for o in options]
     scr = ListScreen(app, crumbs, lambda: items, [Col("Option", lambda i: i["title"])],
@@ -1688,17 +1467,13 @@ def pick_option(app: "App", crumbs, options: List[str], current: Any) -> Optiona
                      start=options.index(current) if current in options else 0)
     chosen = scr.run()
     return chosen["title"] if chosen else None
-
-
 class App:
     def __init__(self, config: Config, db: DB, player: Player):
         self.config = config
         self.db     = db
         self.player = player
-
     def home(self):
         HomeScreen(self).run()
-
     def search(self, query: str):
         p = self.player
         crumbs = ("search", query)
@@ -1712,18 +1487,15 @@ class App:
                    ["Check your connection or try a different search."],
                    style="yellow", icon="!")
             return
-
         def badge(r: Dict) -> Text:
             if r.get("_source") == "offline":
                 return Text("●", style="green")
             if p.is_downloading(song_url(r) or ""):
                 return Text("↓", style=ACCENT)
             return Text("○", style=FAINT)
-
         def queue_it(item: Dict):
             p.enqueue(to_track(item))
             scr.flash(f"Queued  {item.get('title') or '?'}")
-
         def download(item: Dict):
             track = to_track(item)
             if not track["url"]:
@@ -1732,7 +1504,6 @@ class App:
             if item.get("_source") == "offline":
                 scr.flash("Already saved.")
                 return
-
             def done(path: Optional[str]):
                 if path:
                     item["_source"] = "offline"
@@ -1740,19 +1511,16 @@ class App:
                 else:
                     detail = f"  ·  {p.last_error}" if p.last_error else ""
                     scr.flash(f"Download failed{detail}", "red", 8)
-
             if p.download_async(track, done):
                 scr.flash(f"Downloading  {track['title']}")
             else:
                 scr.flash("Already downloading.")
-
         def play(item: Dict):
             track = to_track(item)
             if not track["url"]:
                 scr.flash("Could not resolve the URL.", "red")
                 return
             p.play(**track)
-
         legend = Text.assemble(("●", "green"), (" saved   ", MUTED),
                                ("○", FAINT), (" online   ", MUTED),
                                ("↓", ACCENT), (" downloading", MUTED))
@@ -1767,14 +1535,11 @@ class App:
             on_select=play, filterable=False, legend=legend,
             bindings={"a": ("queue", queue_it, True), "d": ("download", download, True)})
         scr.run()
-
     def open_library(self):
         p = self.player
-
         def queue_it(item: Dict):
             p.enqueue(to_track(item))
             scr.flash(f"Queued  {item.get('title') or '?'}")
-
         scr = ListScreen(
             self, ("library",), self.db.downloaded,
             [Col("Title",  lambda s: s.get("title") or "?"),
@@ -1785,20 +1550,16 @@ class App:
             bindings={"a": ("queue", queue_it, True)},
             empty="No saved songs yet. Press d on a search result to save it.")
         scr.run()
-
     def open_history(self):
         p = self.player
-
         def queue_it(item: Dict):
             p.enqueue(to_track(item))
             scr.flash(f"Queued  {item.get('title') or '?'}")
-
         def played(s: Dict) -> str:
             try:
                 return datetime.fromisoformat(s["last_played"]).strftime("%b %d  %H:%M")
             except Exception:
                 return "—"
-
         scr = ListScreen(
             self, ("history",), lambda: self.db.history(self.config.get("history_length")),
             [Col("Title",  lambda s: s.get("title") or "?"),
@@ -1808,19 +1569,14 @@ class App:
             bindings={"a": ("queue", queue_it, True)},
             empty="Nothing played yet.")
         scr.run()
-
     def open_queue(self):
         p = self.player
-
         def remove(_item):
             del p.queue[scr.index]
-
         def clear(_item):
             p.queue.clear()
-
         def play_from(_item):
             p.play(**p.queue.pop(scr.index))
-
         scr = ListScreen(
             self, ("queue",), lambda: p.queue,
             [Col("Title",  lambda q: q.get("title") or "?"),
@@ -1831,10 +1587,8 @@ class App:
             bindings={"x": ("remove", remove, True), "c": ("clear", clear, False)},
             empty="The queue is empty. Press a on any song to add it.")
         scr.run()
-
     def open_settings(self):
         SettingsScreen(self).run()
-
     def quick_play(self, query: str) -> Optional[str]:
         p = self.player
         finished, results = busy(p, ("search", query), f"Searching for {query}",
@@ -1848,8 +1602,6 @@ class App:
             return "Could not resolve the URL."
         p.play(**track)
         return None
-
-
 def main():
     check_deps()
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -1861,24 +1613,19 @@ def main():
     db     = DB(DATA_DIR / "music.db")
     player = Player(config, db)
     app    = App(config, db, player)
-
     query   = " ".join(sys.argv[1:]).strip()
     one_shot = bool(query) and not sys.argv[1].startswith("--")
     error: Optional[str] = None
-
     with tui:
         if one_shot:
             error = app.quick_play(query)
         else:
             app.home()
         player.wait_downloads()
-
     if error:
         console.print()
         fail(error)
         console.print()
         sys.exit(1)
-
-
 if __name__ == "__main__":
     main()

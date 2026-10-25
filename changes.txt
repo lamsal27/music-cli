@@ -1,0 +1,29 @@
+CHANGES SINCE THE PREVIOUS VERSION
+
+New
+- Full-screen interface. Arrow keys (or j/k) to move, Enter to select, Esc to go back. Replaces the numbered prompts.
+- Now-playing screen with progress bar, seek, pause, volume, next and stop. mpv now runs in the background and is controlled over its IPC socket.
+- Queue (add, remove, clear) and repeat modes: off, one, all.
+- Live filtering in Library and History with "/".
+- Cookies file setting for age-restricted videos.
+- Settings for volume, repeat mode, history length and player, all validated on entry.
+- Embed thumbnail setting (off by default). Adds cover art to downloads. Opus, flac and vorbis need mutagen.
+
+Changed
+- yt-dlp is used as a Python library instead of a command, so only the pip package is needed. ffmpeg is now required.
+- Downloads run in background threads. Finishing downloads are awaited on exit.
+- Download filenames are now "Title [video id]". Title and artist tags are always embedded.
+- Default audio format is opus (was mp3). Default quality is bestaudio[acodec=opus]/bestaudio.
+- Config and database moved to the per-user config and data folders (platformdirs). Old files next to music.py are copied over on first run.
+- Failed tracks show a clear error. Playback stops after three failures in a row.
+- Stream failure falls back to passing the video URL to mpv, as before.
+- Windows support through a named pipe for mpv.
+- Direct play (python music.py "song") now runs inside the same interface and plays the first result.
+
+Removed
+- Numbered result tables and the l / h / , / 0 shortcuts.
+- The --no-check-certificates search retry.
+- The old embed_thumbnail setting is reset on upgrade. The new one starts off.
+
+Fixed
+- README said auto_download was off by default. It is on.
